@@ -40,7 +40,7 @@ body {
 
 @layer components {
   .field {
-    @apply w-full border border-line bg-white px-3 py-2 text-base outline-none focus:border-brand;
+    @apply w-full border border-line bg-white px-3 py-2 text-base outline-none focus:border-brand disabled:cursor-not-allowed disabled:bg-line/40 disabled:text-muted;
   }
   .btn {
     @apply inline-block cursor-pointer border border-foreground bg-foreground px-4 py-2 text-sm font-medium text-background hover:bg-brand hover:border-brand;

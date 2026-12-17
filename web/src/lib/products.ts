@@ -11,6 +11,7 @@ export type Product = {
   price_cents: number | null;
   images: string[];
   buy_url: string | null;
+  nuvemshop_id: number | null;
   variants: { id: number; label: string }[];
   featured: boolean;
   position: number;

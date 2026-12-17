@@ -157,11 +157,13 @@ async function handle(req, res) {
   if (!admin) return json(res, 401, { code: "42501", message: "permission denied" });
   if (req.method === "POST") {
     const b = body();
+    const added = rows.length;
     for (const r of [b].flat()) {
       if (rows.some((x) => x.slug === r.slug)) return json(res, 409, { code: "23505", message: "duplicate key value violates unique constraint \"products_slug_key\"" });
       rows.push({ id: randomUUID(), description: "", price_cents: null, images: [], buy_url: null, nuvemshop_id: null, featured: false, position: 0, active: true, category: "", ...r });
     }
-    return json(res, 201);
+    if (!(req.headers.prefer ?? "").includes("return=representation")) return json(res, 201);
+    return json(res, 201, single ? rows[added] : rows.slice(added));
   }
   if (req.method === "PATCH") {
     const b = body();

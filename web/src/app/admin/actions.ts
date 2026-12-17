@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireAdmin } from "@/lib/admin";
 import { createClient } from "@/lib/supabase/server";
+import { supabaseUrl } from "@/lib/supabase/env";
 import { registerWebhooks, syncProducts } from "@/lib/nuvemshop";
 import { headers } from "next/headers";
 
@@ -60,8 +61,10 @@ export async function saveProduct(_prev: FormState, fd: FormData): Promise<FormS
   const values = { name: text("name"), slug: text("slug"), description: text("description"), price: text("price"), buy_url: text("buy_url"), position: text("position"), category: text("category").slice(0, 40) };
   const fail = (error: string) => ({ error, values });
 
-  if (!values.name) return fail("Informe o nome.");
-  if (!SLUG.test(values.slug)) return fail("Slug inválido: use letras minúsculas, números e hífens.");
+  const current = id ? (await sb.from("products").select("images, nuvemshop_id").eq("id", id).single()).data : null;
+  const synced = current?.nuvemshop_id != null; // vem da Nuvemshop: a sincronização sobrescreveria os outros campos
+  if (!synced && !values.name) return fail("Informe o nome.");
+  if (!synced && !SLUG.test(values.slug)) return fail("Slug inválido: use letras minúsculas, números e hífens.");
 
   let price_cents: number | null = null;
   if (values.price) {
@@ -83,11 +86,14 @@ export async function saveProduct(_prev: FormState, fd: FormData): Promise<FormS
   const position = values.position ? Number(values.position) : 0;
   if (!Number.isInteger(position)) return fail("Posição deve ser um número inteiro.");
 
-  let images: string[] = [];
-  if (id) {
-    const { data } = await sb.from("products").select("images").eq("id", id).single();
-    images = data?.images ?? [];
+  if (synced) {
+    const { error } = await sb.from("products").update({ category: values.category, position, featured: fd.get("featured") === "on", updated_at: new Date().toISOString() }).eq("id", id);
+    if (error) return fail(error.message);
+    revalidatePath("/", "layout");
+    redirect("/admin");
   }
+
+  let images: string[] = current?.images ?? [];
   const removed = fd.getAll("remove").map(String).filter((u) => images.includes(u));
   images = images.filter((u) => !removed.includes(u));
 
@@ -118,10 +124,61 @@ export async function saveProduct(_prev: FormState, fd: FormData): Promise<FormS
   redirect("/admin");
 }
 
+// A cópia nasce inativa e sem o vínculo de compra/Nuvemshop, que apontaria para o produto original.
+export async function duplicateProduct(fd: FormData) {
+  const sb = await requireAdmin();
+  const { data } = await sb.from("products").select("*").eq("id", String(fd.get("id") ?? "")).single();
+  if (!data) redirect("/admin?sync=" + encodeURIComponent("Produto não encontrado."));
+  const slug = `${data.slug}-copia-${crypto.randomUUID().slice(0, 4)}`;
+
+  // Arquivos próprios são copiados: excluir um produto apaga as imagens dele. Links externos ficam como estão.
+  const images: string[] = [];
+  const copies: string[] = [];
+  try {
+    for (const url of data.images as string[]) {
+      if (!url.startsWith(`${supabaseUrl}/storage/v1/object/public/${BUCKET}/`)) {
+        images.push(url);
+        continue;
+      }
+      const res = await fetch(url);
+      if (!res.ok) throw new Error("Falha ao copiar imagem.");
+      const [copy] = await upload(sb, [new File([await res.blob()], url.split("/").pop()!, { type: res.headers.get("content-type") ?? "" })], slug);
+      images.push(copy);
+      copies.push(copy);
+    }
+  } catch (e) {
+    await removeFiles(sb, copies);
+    redirect("/admin?sync=" + encodeURIComponent((e as Error).message));
+  }
+
+  const { data: created, error } = await sb
+    .from("products")
+    .insert({
+      name: `${data.name} (cópia)`,
+      slug,
+      description: data.description,
+      category: data.category,
+      price_cents: data.price_cents,
+      position: data.position,
+      images,
+      active: false,
+      featured: false,
+    })
+    .select("id")
+    .single();
+  if (error) {
+    await removeFiles(sb, copies);
+    redirect("/admin?sync=" + encodeURIComponent(error.message));
+  }
+  revalidatePath("/", "layout");
+  redirect(`/admin/produtos/${created.id}`);
+}
+
 export async function deleteProduct(fd: FormData) {
   const sb = await requireAdmin();
   const id = String(fd.get("id") ?? "");
-  const { data } = await sb.from("products").select("images").eq("id", id).single();
+  const { data } = await sb.from("products").select("images, nuvemshop_id").eq("id", id).single();
+  if (data?.nuvemshop_id != null) redirect("/admin?sync=" + encodeURIComponent("Produto da Nuvemshop: exclua ou desative lá."));
   const { error } = await sb.from("products").delete().eq("id", id);
   if (!error && data) await removeFiles(sb, data.images);
   revalidatePath("/", "layout");

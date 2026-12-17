@@ -76,7 +76,16 @@ async function api(path: string, init?: RequestInit) {
 export async function syncProducts(sb: SupabaseClient) {
   // shortcut: só a 1ª página (até 200 produtos); paginar quando a loja passar disso.
   const rows = ((await api("/products?per_page=200")) as NsProduct[]).map(toRow);
-  const { error } = await sb.from("products").upsert(rows, { onConflict: "slug" });
+  // Casa pelo nuvemshop_id (o slug pode mudar no /admin ou na loja); o slug só adota produto cadastrado à mão.
+  const { data: existing, error: readError } = await sb.from("products").select("slug, nuvemshop_id");
+  if (readError) throw new Error("Erro ao ler produtos: " + readError.message);
+  const linked = new Set(existing.map((e) => Number(e.nuvemshop_id)));
+  for (const r of rows) {
+    if (linked.has(r.nuvemshop_id) || !existing.some((e) => e.slug === r.slug && e.nuvemshop_id == null)) continue;
+    const { error: linkError } = await sb.from("products").update({ nuvemshop_id: r.nuvemshop_id }).eq("slug", r.slug);
+    if (linkError) throw new Error("Erro ao vincular " + r.slug + ": " + linkError.message);
+  }
+  const { error } = await sb.from("products").upsert(rows, { onConflict: "nuvemshop_id" });
   if (error) throw new Error("Erro ao gravar: " + error.message);
 
   let gone = sb.from("products").update({ active: false }).not("nuvemshop_id", "is", null);

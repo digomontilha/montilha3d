@@ -177,6 +177,31 @@ test("painel: cadastro com foto, Posição, Ativo, Destaque e link de compra", a
   await page.locator("figcaption").waitFor(); assert.match(await page.locator("figcaption").innerText(), /Kit 6 Flocos/); // destaque inativo não aparece; volta ao fallback
 });
 
+test("painel: duplicar cria cópia inativa, com imagem própria e sem link de compra", async () => {
+  await login();
+  const [orig] = (await state()).products;
+  await page.getByRole("button", { name: `Duplicar ${orig.name}` }).click();
+  await page.waitForURL(/\/admin\/produtos\/.+/);
+  const copy = (await state()).products.find((p) => p.name === `${orig.name} (cópia)`);
+  assert.deepEqual([copy.active, copy.featured, copy.buy_url, copy.price_cents], [false, false, null, orig.price_cents]);
+  assert.equal(copy.images.length, orig.images.length);
+  assert.notEqual(copy.images[0], orig.images[0]);
+  assert.equal((await fetch(copy.images[0])).status, 200);
+});
+
+test("painel: produto da Nuvemshop só muda categoria, posição e destaque, e não tem Excluir", async () => {
+  const [kit] = (await state()).products;
+  await fake("/__products", [{ ...kit, nuvemshop_id: 123 }]);
+  await login();
+  await page.goto(BASE + "/admin/produtos/" + kit.id);
+  assert.equal(await page.locator('input[name="name"]').isDisabled(), true);
+  assert.equal(await page.getByText("Excluir produto").count(), 0);
+  await page.fill('input[name="category"]', "Natal");
+  await save();
+  const saved = (await state()).products[0];
+  assert.deepEqual([saved.category, saved.name, saved.price_cents, saved.active], ["Natal", kit.name, kit.price_cents, kit.active]);
+});
+
 test("galeria: miniaturas navegáveis por teclado quando há mais de uma foto", async () => {
   const [kit] = (await state()).products;
   await fake("/__products", [{ ...kit, images: [kit.images[0], kit.images[0] + "?foto=2"] }]);
